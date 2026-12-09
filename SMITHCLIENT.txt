@@ -2143,17 +2143,6 @@ local function boot()
         teamCheck = false,
         requireVisible = true,
     }
-
-    -- 360-degree aim assist and trigger bot settings.
-    local prisonAim360Config = {
-        smooth = 0.15,
-    }
-    local prisonTriggerConfig = {
-        range = 200,
-        fov = 6,
-        delay = 0.05,
-    }
-    local prisonTriggerLastFire = 0
     local prisonAimConnection = nil
     local prisonAimCircle = nil
     local prisonEsp = {
@@ -2256,153 +2245,6 @@ local function boot()
             prisonAimConnection = nil
         end
         if prisonAimCircle then prisonAimCircle.Visible = false end
-    end
-
-    -- 360° Aim Assist: while RMB is held, smoothly face the nearest visible
-    -- non-teammate, including targets outside the current camera view.
-    local prisonAim360Connection = nil
-
-    local function prison_get_nearest_target_360()
-        local myRoot = __SMITH_hrp()
-        if not myRoot then return nil end
-
-        local bestPart, bestDist = nil, math.huge
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer and not prison_is_teammate(player) then
-                local character = player.Character
-                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                local part = character and (character:FindFirstChild("Head")
-                    or character:FindFirstChild("HumanoidRootPart"))
-
-                if humanoid and humanoid.Health > 0 and part then
-                    local dist = (part.Position - myRoot.Position).Magnitude
-                    if dist < bestDist and prison_target_visible(character, part.Position) then
-                        bestDist = dist
-                        bestPart = part
-                    end
-                end
-            end
-        end
-        return bestPart
-    end
-
-    __SMITH.__SMITH_prison_aim360_on = function()
-        if prisonAim360Connection then
-            prisonAim360Connection:Disconnect()
-            prisonAim360Connection = nil
-        end
-
-        prisonAim360Connection = RunService.RenderStepped:Connect(function()
-            if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-
-            local camera = Workspace.CurrentCamera
-            local target = prison_get_nearest_target_360()
-            if not camera or not target then return end
-
-            local origin = camera.CFrame.Position
-            local desired = target.Position - origin
-            if desired.Magnitude < 0.001 then return end
-
-            local targetCF = CFrame.lookAt(origin, origin + desired.Unit)
-            camera.CFrame = camera.CFrame:Lerp(
-                targetCF,
-                math.clamp(prisonAim360Config.smooth, 0.01, 1)
-            )
-        end)
-    end
-
-    __SMITH.__SMITH_prison_aim360_off = function()
-        if prisonAim360Connection then
-            prisonAim360Connection:Disconnect()
-            prisonAim360Connection = nil
-        end
-    end
-
-    -- Trigger bot visibility is always strict, even when Aim Through Walls
-    -- is enabled for the separate aim-assist features.
-    local function prison_target_visible_strict(character, targetPosition)
-        local camera = Workspace.CurrentCamera
-        if not camera or not character then return false end
-
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local filter = {}
-        if LocalPlayer.Character then
-            table.insert(filter, LocalPlayer.Character)
-        end
-        params.FilterDescendantsInstances = filter
-
-        local origin = camera.CFrame.Position
-        local direction = targetPosition - origin
-        if direction.Magnitude < 0.001 then return false end
-
-        local result = Workspace:Raycast(origin, direction, params)
-        if not result then return true end
-        return result.Instance:IsDescendantOf(character)
-    end
-
-    -- Trigger bot: fire only when a visible, non-teammate target is close
-    -- to the center of the camera view and within the configured range.
-    local prisonTriggerConnection = nil
-
-    __SMITH.__SMITH_prison_trigger_on = function()
-        if prisonTriggerConnection then
-            prisonTriggerConnection:Disconnect()
-            prisonTriggerConnection = nil
-        end
-
-        prisonTriggerConnection = RunService.RenderStepped:Connect(function()
-            local now = tick()
-            if now - prisonTriggerLastFire < prisonTriggerConfig.delay then return end
-
-            local camera = Workspace.CurrentCamera
-            if not camera then return end
-
-            local origin = camera.CFrame.Position
-            local look = camera.CFrame.LookVector
-            local bestAngle = math.rad(prisonTriggerConfig.fov)
-            local foundPart = nil
-
-            for _, player in ipairs(Players:GetPlayers()) do
-                if player ~= LocalPlayer and not prison_is_teammate(player) then
-                    local character = player.Character
-                    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                    local part = character and (character:FindFirstChild("Head")
-                        or character:FindFirstChild("HumanoidRootPart"))
-
-                    if humanoid and humanoid.Health > 0 and part then
-                        local toTarget = part.Position - origin
-                        local dist = toTarget.Magnitude
-                        if dist > 0.001 and dist <= prisonTriggerConfig.range then
-                            local angle = math.acos(math.clamp(look:Dot(toTarget.Unit), -1, 1))
-                            if angle < bestAngle
-                                and prison_target_visible_strict(character, part.Position) then
-                                bestAngle = angle
-                                foundPart = part
-                            end
-                        end
-                    end
-                end
-            end
-
-            if foundPart then
-                prisonTriggerLastFire = now
-                pcall(function()
-                    if VirtualUser then
-                        VirtualUser:CaptureController()
-                        local viewport = camera.ViewportSize
-                        VirtualUser:ClickButton1(Vector2.new(viewport.X / 2, viewport.Y / 2))
-                    end
-                end)
-            end
-        end)
-    end
-
-    __SMITH.__SMITH_prison_trigger_off = function()
-        if prisonTriggerConnection then
-            prisonTriggerConnection:Disconnect()
-            prisonTriggerConnection = nil
-        end
     end
 
     __SMITH.__SMITH_prison_esp_clear_player = function(player)
@@ -2679,8 +2521,6 @@ local function boot()
         { id="prison_aim",       label="Aim Assist (hold RMB)", tab="PrisonLife", section="COMBAT", on=__SMITH.__SMITH_prison_aim_on, off=__SMITH.__SMITH_prison_aim_off },
         { id="prison_aim_team",  label="Aim Team Check",         tab="PrisonLife", section="COMBAT", on=__SMITH.__SMITH_prison_aim_team_on, off=__SMITH.__SMITH_prison_aim_team_off },
         { id="prison_aim_walls", label="Aim Through Walls",      tab="PrisonLife", section="COMBAT", on=__SMITH.__SMITH_prison_aim_walls_on, off=__SMITH.__SMITH_prison_aim_walls_off },
-        { id="prison_aim360",    label="Aim Assist 360° (hold RMB)", tab="PrisonLife", section="COMBAT", on=__SMITH.__SMITH_prison_aim360_on, off=__SMITH.__SMITH_prison_aim360_off },
-        { id="prison_trigger",   label="Trigger Bot",                tab="PrisonLife", section="COMBAT", on=__SMITH.__SMITH_prison_trigger_on, off=__SMITH.__SMITH_prison_trigger_off },
         { id="prison_esp",       label="Player ESP (through walls)", tab="PrisonLife", section="VISUALS", on=__SMITH.__SMITH_prison_esp_on, off=__SMITH.__SMITH_prison_esp_off },
         { id="prison_noclip",    label="Noclip",                  tab="PrisonLife", section="MOVEMENT", on=__SMITH.__SMITH_prison_noclip_on, off=__SMITH.__SMITH_prison_noclip_off, persist=true },
 
@@ -2711,19 +2551,6 @@ local function boot()
 
     set_feature = function(id, state)
         local f = feat_by_id[id]; if not f then return end
-
-        -- Standard aim and 360° aim share the camera, so only one may run.
-        if state then
-            local other = (id == "prison_aim") and "prison_aim360"
-                or (id == "prison_aim360") and "prison_aim"
-            if other and S[other] then
-                S[other] = false
-                local otherFeature = feat_by_id[other]
-                if otherFeature then pcall(otherFeature.off) end
-                if paints[other] then paints[other](false) end
-            end
-        end
-
         S[id] = state
         local ok, err = pcall(state and f.on or f.off)
         if not ok then warn("[SMITH] "..id..": "..tostring(err)) end
@@ -3365,33 +3192,6 @@ local function boot()
             }, order)
             order = order + 1
 
-            __SMITH_build_slider(gameScroll, {
-                label="360° Aim Smoothness",
-                min=0.02, max=0.5, step=0.02, default=prisonAim360Config.smooth,
-                on_change=function(v) prisonAim360Config.smooth = v end
-            }, order)
-            order = order + 1
-
-            order = __SMITH_add_section(gameScroll, "TRIGGERBOT SETTINGS", order)
-            __SMITH_build_slider(gameScroll, {
-                label="Trigger Range (studs)",
-                min=50, max=500, step=10, default=prisonTriggerConfig.range,
-                on_change=function(v) prisonTriggerConfig.range = v end
-            }, order)
-            order = order + 1
-            __SMITH_build_slider(gameScroll, {
-                label="Trigger FOV (°)",
-                min=2, max=30, step=1, default=prisonTriggerConfig.fov,
-                on_change=function(v) prisonTriggerConfig.fov = v end
-            }, order)
-            order = order + 1
-            __SMITH_build_slider(gameScroll, {
-                label="Trigger Delay (ms)",
-                min=20, max=500, step=10, default=math.floor(prisonTriggerConfig.delay * 1000),
-                on_change=function(v) prisonTriggerConfig.delay = v / 1000 end
-            }, order)
-            order = order + 1
-
             order = __SMITH_add_section(gameScroll, "VISUALS", order)
             for _, f in ipairs(FEATURES) do
                 if f.tab == "PrisonLife" and f.section == "VISUALS" then
@@ -4023,10 +3823,7 @@ local function boot()
         if S.fly then set_feature("fly", false) end
         if S.noclip then set_feature("noclip", false) end
         if S.freecam then set_feature("freecam", false) end
-        for _, id in ipairs({
-            "prison_aim", "prison_aim_team", "prison_aim_walls",
-            "prison_esp", "prison_noclip", "prison_aim360", "prison_trigger"
-        }) do
+        for _, id in ipairs({"prison_aim", "prison_aim_team", "prison_aim_walls", "prison_esp", "prison_noclip"}) do
             if S[id] then set_feature(id, false) end
         end
         for _, id in ipairs({"perf_low", "perf_shadows", "perf_particles", "perf_textures"}) do
