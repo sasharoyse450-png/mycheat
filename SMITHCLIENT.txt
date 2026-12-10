@@ -1,7 +1,7 @@
 -- language: Lua, executor: Xeno (UNC), target: universal
--- v37.0.2: local-scope fix for the expanded interface; existing features retained.
+-- v37.0.3: optional feature/action keybinds, shared input; existing logic retained.
 
-warn("[SMITH] v37.0.2 starting")
+warn("[SMITH] v37.0.3 starting")
 
 -- Cursor binding is handled by the shared interface key listener.
 -- Re-execution first removes the previous handler.
@@ -2144,16 +2144,6 @@ local function boot()
         requireVisible = true,
     }
 
-    -- 360-degree aim assist and trigger bot settings.
-    local prisonAim360Config = {
-        smooth = 0.15,
-    }
-    local prisonTriggerConfig = {
-        range = 200,
-        fov = 6,
-        delay = 0.05,
-    }
-    local prisonTriggerLastFire = 0
     local prisonAimConnection = nil
     local prisonAimCircle = nil
     local prisonEsp = {
@@ -2258,111 +2248,22 @@ local function boot()
         if prisonAimCircle then prisonAimCircle.Visible = false end
     end
 
-    -- 360° Aim Assist: while RMB is held, smoothly face the nearest visible
-    -- non-teammate, including targets outside the current camera view.
-    local prisonAim360Connection = nil
+    -- Keep the added combat helpers and their state in a separate closure.
+    -- This prevents the expanded boot() function from exceeding Luau's local-register limit.
+    local prisonExtra = (function()
+        local state = {
+            aim360Config = {smooth = 0.15},
+            triggerConfig = {range = 200, fov = 6, delay = 0.05},
+            triggerLastFire = 0,
+            aim360Connection = nil,
+            triggerConnection = nil,
+        }
 
-    local function prison_get_nearest_target_360()
-        local myRoot = __SMITH_hrp()
-        if not myRoot then return nil end
+        local function getNearestTarget360()
+            local myRoot = __SMITH_hrp()
+            if not myRoot then return nil end
 
-        local bestPart, bestDist = nil, math.huge
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer and not prison_is_teammate(player) then
-                local character = player.Character
-                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-                local part = character and (character:FindFirstChild("Head")
-                    or character:FindFirstChild("HumanoidRootPart"))
-
-                if humanoid and humanoid.Health > 0 and part then
-                    local dist = (part.Position - myRoot.Position).Magnitude
-                    if dist < bestDist and prison_target_visible(character, part.Position) then
-                        bestDist = dist
-                        bestPart = part
-                    end
-                end
-            end
-        end
-        return bestPart
-    end
-
-    __SMITH.__SMITH_prison_aim360_on = function()
-        if prisonAim360Connection then
-            prisonAim360Connection:Disconnect()
-            prisonAim360Connection = nil
-        end
-
-        prisonAim360Connection = RunService.RenderStepped:Connect(function()
-            if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
-
-            local camera = Workspace.CurrentCamera
-            local target = prison_get_nearest_target_360()
-            if not camera or not target then return end
-
-            local origin = camera.CFrame.Position
-            local desired = target.Position - origin
-            if desired.Magnitude < 0.001 then return end
-
-            local targetCF = CFrame.lookAt(origin, origin + desired.Unit)
-            camera.CFrame = camera.CFrame:Lerp(
-                targetCF,
-                math.clamp(prisonAim360Config.smooth, 0.01, 1)
-            )
-        end)
-    end
-
-    __SMITH.__SMITH_prison_aim360_off = function()
-        if prisonAim360Connection then
-            prisonAim360Connection:Disconnect()
-            prisonAim360Connection = nil
-        end
-    end
-
-    -- Trigger bot visibility is always strict, even when Aim Through Walls
-    -- is enabled for the separate aim-assist features.
-    local function prison_target_visible_strict(character, targetPosition)
-        local camera = Workspace.CurrentCamera
-        if not camera or not character then return false end
-
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        local filter = {}
-        if LocalPlayer.Character then
-            table.insert(filter, LocalPlayer.Character)
-        end
-        params.FilterDescendantsInstances = filter
-
-        local origin = camera.CFrame.Position
-        local direction = targetPosition - origin
-        if direction.Magnitude < 0.001 then return false end
-
-        local result = Workspace:Raycast(origin, direction, params)
-        if not result then return true end
-        return result.Instance:IsDescendantOf(character)
-    end
-
-    -- Trigger bot: fire only when a visible, non-teammate target is close
-    -- to the center of the camera view and within the configured range.
-    local prisonTriggerConnection = nil
-
-    __SMITH.__SMITH_prison_trigger_on = function()
-        if prisonTriggerConnection then
-            prisonTriggerConnection:Disconnect()
-            prisonTriggerConnection = nil
-        end
-
-        prisonTriggerConnection = RunService.RenderStepped:Connect(function()
-            local now = tick()
-            if now - prisonTriggerLastFire < prisonTriggerConfig.delay then return end
-
-            local camera = Workspace.CurrentCamera
-            if not camera then return end
-
-            local origin = camera.CFrame.Position
-            local look = camera.CFrame.LookVector
-            local bestAngle = math.rad(prisonTriggerConfig.fov)
-            local foundPart = nil
-
+            local bestPart, bestDist = nil, math.huge
             for _, player in ipairs(Players:GetPlayers()) do
                 if player ~= LocalPlayer and not prison_is_teammate(player) then
                     local character = player.Character
@@ -2371,39 +2272,136 @@ local function boot()
                         or character:FindFirstChild("HumanoidRootPart"))
 
                     if humanoid and humanoid.Health > 0 and part then
-                        local toTarget = part.Position - origin
-                        local dist = toTarget.Magnitude
-                        if dist > 0.001 and dist <= prisonTriggerConfig.range then
-                            local angle = math.acos(math.clamp(look:Dot(toTarget.Unit), -1, 1))
-                            if angle < bestAngle
-                                and prison_target_visible_strict(character, part.Position) then
-                                bestAngle = angle
-                                foundPart = part
-                            end
+                        local dist = (part.Position - myRoot.Position).Magnitude
+                        if dist < bestDist and prison_target_visible(character, part.Position) then
+                            bestDist = dist
+                            bestPart = part
                         end
                     end
                 end
             end
-
-            if foundPart then
-                prisonTriggerLastFire = now
-                pcall(function()
-                    if VirtualUser then
-                        VirtualUser:CaptureController()
-                        local viewport = camera.ViewportSize
-                        VirtualUser:ClickButton1(Vector2.new(viewport.X / 2, viewport.Y / 2))
-                    end
-                end)
-            end
-        end)
-    end
-
-    __SMITH.__SMITH_prison_trigger_off = function()
-        if prisonTriggerConnection then
-            prisonTriggerConnection:Disconnect()
-            prisonTriggerConnection = nil
+            return bestPart
         end
-    end
+
+        state.aim360_on = function()
+            if state.aim360Connection then
+                state.aim360Connection:Disconnect()
+                state.aim360Connection = nil
+            end
+
+            state.aim360Connection = RunService.RenderStepped:Connect(function()
+                if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
+
+                local camera = Workspace.CurrentCamera
+                local target = getNearestTarget360()
+                if not camera or not target then return end
+
+                local origin = camera.CFrame.Position
+                local desired = target.Position - origin
+                if desired.Magnitude < 0.001 then return end
+
+                local targetCF = CFrame.lookAt(origin, origin + desired.Unit)
+                camera.CFrame = camera.CFrame:Lerp(
+                    targetCF,
+                    math.clamp(state.aim360Config.smooth, 0.01, 1)
+                )
+            end)
+        end
+
+        state.aim360_off = function()
+            if state.aim360Connection then
+                state.aim360Connection:Disconnect()
+                state.aim360Connection = nil
+            end
+        end
+
+        local function targetVisibleStrict(character, targetPosition)
+            local camera = Workspace.CurrentCamera
+            if not camera or not character then return false end
+
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            local filter = {}
+            if LocalPlayer.Character then
+                table.insert(filter, LocalPlayer.Character)
+            end
+            params.FilterDescendantsInstances = filter
+
+            local origin = camera.CFrame.Position
+            local direction = targetPosition - origin
+            if direction.Magnitude < 0.001 then return false end
+
+            local result = Workspace:Raycast(origin, direction, params)
+            if not result then return true end
+            return result.Instance:IsDescendantOf(character)
+        end
+
+        state.trigger_on = function()
+            if state.triggerConnection then
+                state.triggerConnection:Disconnect()
+                state.triggerConnection = nil
+            end
+
+            state.triggerConnection = RunService.RenderStepped:Connect(function()
+                local now = tick()
+                if now - state.triggerLastFire < state.triggerConfig.delay then return end
+
+                local camera = Workspace.CurrentCamera
+                if not camera then return end
+
+                local origin = camera.CFrame.Position
+                local look = camera.CFrame.LookVector
+                local bestAngle = math.rad(state.triggerConfig.fov)
+                local foundPart = nil
+
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer and not prison_is_teammate(player) then
+                        local character = player.Character
+                        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                        local part = character and (character:FindFirstChild("Head")
+                            or character:FindFirstChild("HumanoidRootPart"))
+
+                        if humanoid and humanoid.Health > 0 and part then
+                            local toTarget = part.Position - origin
+                            local dist = toTarget.Magnitude
+                            if dist > 0.001 and dist <= state.triggerConfig.range then
+                                local angle = math.acos(math.clamp(look:Dot(toTarget.Unit), -1, 1))
+                                if angle < bestAngle and targetVisibleStrict(character, part.Position) then
+                                    bestAngle = angle
+                                    foundPart = part
+                                end
+                            end
+                        end
+                    end
+                end
+
+                if foundPart then
+                    state.triggerLastFire = now
+                    pcall(function()
+                        if VirtualUser then
+                            VirtualUser:CaptureController()
+                            local viewport = camera.ViewportSize
+                            VirtualUser:ClickButton1(Vector2.new(viewport.X / 2, viewport.Y / 2))
+                        end
+                    end)
+                end
+            end)
+        end
+
+        state.trigger_off = function()
+            if state.triggerConnection then
+                state.triggerConnection:Disconnect()
+                state.triggerConnection = nil
+            end
+        end
+
+        return state
+    end)()
+
+    __SMITH.__SMITH_prison_aim360_on = prisonExtra.aim360_on
+    __SMITH.__SMITH_prison_aim360_off = prisonExtra.aim360_off
+    __SMITH.__SMITH_prison_trigger_on = prisonExtra.trigger_on
+    __SMITH.__SMITH_prison_trigger_off = prisonExtra.trigger_off
 
     __SMITH.__SMITH_prison_esp_clear_player = function(player)
         local entry = prisonEsp.entries[player]
@@ -2806,7 +2804,7 @@ local function boot()
 
     local header = __SMITH_mk("Frame", {Size=UDim2.new(1, 0, 0, 42), BackgroundColor3=BG_HEADER, BorderSizePixel=0, Active=true, Parent=main})
     __SMITH_corner(header, 6)
-    __SMITH_mk("TextLabel", {Size=UDim2.new(1, -110, 1, 0), Position=UDim2.new(0, 16, 0, 0), BackgroundTransparency=1, Font=Enum.Font.GothamMedium, TextSize=15, TextColor3=TXT, TextXAlignment=Enum.TextXAlignment.Left, Text="S M I T H     /     37.0.2     •     DRAG TO MOVE", Parent=header})
+    __SMITH_mk("TextLabel", {Size=UDim2.new(1, -110, 1, 0), Position=UDim2.new(0, 16, 0, 0), BackgroundTransparency=1, Font=Enum.Font.GothamMedium, TextSize=15, TextColor3=TXT, TextXAlignment=Enum.TextXAlignment.Left, Text="S M I T H     /     37.0     •     DRAG TO MOVE", Parent=header})
 
     local min_btn = __SMITH_mk("TextButton", {Size=UDim2.new(0, 28, 0, 26), Position=UDim2.new(1, -36, 0, 8), BackgroundColor3=BG_ELEM, Text="−", Font=Enum.Font.GothamMedium, TextColor3=TXT, AutoButtonColor=false, Parent=header})
     __SMITH_corner(min_btn, 4)
@@ -3367,28 +3365,28 @@ local function boot()
 
             __SMITH_build_slider(gameScroll, {
                 label="360° Aim Smoothness",
-                min=0.02, max=0.5, step=0.02, default=prisonAim360Config.smooth,
-                on_change=function(v) prisonAim360Config.smooth = v end
+                min=0.02, max=0.5, step=0.02, default=prisonExtra.aim360Config.smooth,
+                on_change=function(v) prisonExtra.aim360Config.smooth = v end
             }, order)
             order = order + 1
 
             order = __SMITH_add_section(gameScroll, "TRIGGERBOT SETTINGS", order)
             __SMITH_build_slider(gameScroll, {
                 label="Trigger Range (studs)",
-                min=50, max=500, step=10, default=prisonTriggerConfig.range,
-                on_change=function(v) prisonTriggerConfig.range = v end
+                min=50, max=500, step=10, default=prisonExtra.triggerConfig.range,
+                on_change=function(v) prisonExtra.triggerConfig.range = v end
             }, order)
             order = order + 1
             __SMITH_build_slider(gameScroll, {
                 label="Trigger FOV (°)",
-                min=2, max=30, step=1, default=prisonTriggerConfig.fov,
-                on_change=function(v) prisonTriggerConfig.fov = v end
+                min=2, max=30, step=1, default=prisonExtra.triggerConfig.fov,
+                on_change=function(v) prisonExtra.triggerConfig.fov = v end
             }, order)
             order = order + 1
             __SMITH_build_slider(gameScroll, {
                 label="Trigger Delay (ms)",
-                min=20, max=500, step=10, default=math.floor(prisonTriggerConfig.delay * 1000),
-                on_change=function(v) prisonTriggerConfig.delay = v / 1000 end
+                min=20, max=500, step=10, default=math.floor(prisonExtra.triggerConfig.delay * 1000),
+                on_change=function(v) prisonExtra.triggerConfig.delay = v / 1000 end
             }, order)
             order = order + 1
 
@@ -3630,8 +3628,8 @@ local function boot()
         end)
     end
 
-    -- v37.0.2: isolate the interface builder to stay below Luau's 200-local limit.
-    (function()
+    -- v37.0.3: amethyst UI refresh with search, UI scale, keybind list, and favorites.
+    do
         local V = {cross=false, hud=true, size=13, gap=20, thickness=1, dot=true,
             outline=false, color=Color3.fromRGB(101,239,145), opacity=100,
             hudAlpha=90, hudScale=100, hudPosition=1,
@@ -3968,7 +3966,7 @@ local function boot()
             table.clear(V.connections)
         end
         gui.Destroying:Connect(V.cleanup)
-    end)()
+    end
 
     for id, p in pairs(paints) do pcall(p, S[id]) end
 
@@ -4046,7 +4044,7 @@ local function boot()
         if S.monster_esp then __SMITH__update_monster_esp() end
     end)
 
-    __SMITH_toast("SMITH 37.0.2 / "..__SMITH.ui36.keys.Menu.Name.." = Menu / "..__SMITH.ui36.keys.Cursor.Name.." = Cursor", ACCENT)
+    __SMITH_toast("SMITH 37.0.3 / "..__SMITH.ui36.keys.Menu.Name.." = Menu / "..__SMITH.ui36.keys.Cursor.Name.." = Cursor", ACCENT)
 end
 
 local ok, err = pcall(boot)
